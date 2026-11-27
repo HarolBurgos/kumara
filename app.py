@@ -5,6 +5,7 @@ Misma lógica del Excel "Cotizador Kumara", pero modular y en la web:
   - Cotización (se diligencia por evento): datos, pistas, alimentación, transporte.
   - Resumen con exportación a Word y PDF (sin macros).
 """
+import base64
 import json
 import os
 from datetime import date, datetime
@@ -13,6 +14,15 @@ import pandas as pd
 import streamlit as st
 
 from exportar import generar_pdf, generar_word, nombre_archivo
+
+try:
+    from exportar import plantilla_disponible, consecutivo_txt
+except ImportError:                       # exportar.py antiguo, sin formato oficial
+    def plantilla_disponible():
+        return False
+
+    def consecutivo_txt(ev):
+        return ""
 from modelos import (CAFE, REGLAS, REGLAS_AYUDA, SERVICIOS_ALIMENTACION, NO, SI,
                      armar_cotizacion, calcular_alimentacion, calcular_linea,
                      calcular_transporte, cant, cantidad_requerida, config_defecto,
@@ -22,7 +32,17 @@ from modelos import (CAFE, REGLAS, REGLAS_AYUDA, SERVICIOS_ALIMENTACION, NO, SI,
 RUTA_CONFIG = "config_kumara.json"      # si existe en el repositorio, es la configuración inicial
 LOGO = os.path.join("images", "logo_kumara.png")
 
-st.set_page_config(page_title="Kumara - Cotizador de eventos", page_icon="🧯",
+
+def logo_b64():
+    """Logo en base64 (se muestra sobre una tarjeta blanca para que se vea en cualquier fondo)."""
+    if os.path.exists(LOGO):
+        with open(LOGO, "rb") as f:
+            return base64.b64encode(f.read()).decode()
+    return ""
+
+
+st.set_page_config(page_title="Kumara - Cotizador de eventos",
+                   page_icon=LOGO if os.path.exists(LOGO) else "🧯",
                    layout="wide", initial_sidebar_state="expanded")
 
 # =============================================================================
@@ -67,6 +87,12 @@ section[data-testid="stSidebar"] [data-testid="stFileUploader"] button {
 .paso b { color: #087E8B; }
 .paso.cfg { border-color: #193657; background: #DCEEFF; }
 .cab { font-size: .78em; font-weight: 700; color: #193657; }
+.logo-card { background: #FFFFFF; border-radius: 12px; padding: 10px 14px;
+             text-align: center; margin-bottom: 8px; }
+.logo-card img { width: 100%; max-width: 150px; height: auto; }
+.logo-grande { background: #FFFFFF; border-radius: 12px; padding: 8px 14px; display: inline-block;
+               margin-bottom: 8px; border: 1px solid #C9D3DC; }
+.logo-grande img { height: 90px; width: auto; }
 .pie { text-align: center; color: #6B7C8F; font-size: .8em; margin-top: 28px;
        padding-top: 8px; border-top: 1px solid #C9D3DC; }
 </style>
@@ -136,6 +162,10 @@ def entero(v):
 #  INICIO / GUÍA
 # =============================================================================
 def pagina_inicio():
+    b64 = logo_b64()
+    if b64:
+        st.markdown(f'<div class="logo-grande"><img src="data:image/png;base64,{b64}" '
+                    f'alt="Kumara"></div>', unsafe_allow_html=True)
     st.title("Kumara")
     st.markdown("**Cotizador de eventos de emergencias** — pistas, alimentación y transporte "
                 "en una sola cotización, lista para enviar en Word o PDF.")
@@ -200,6 +230,22 @@ def pagina_evento():
     c1, c2 = st.columns(2)
     ev["lugar"] = c1.text_input("Lugar del evento", value=ev["lugar"], key=k("lugar"))
     ev["direccion"] = c2.text_input("Dirección", value=ev["direccion"], key=k("direccion"))
+
+    st.subheader("Comunicación al cliente")
+    c1, c2, c3 = st.columns([1, 1, 1.4])
+    ev.setdefault("consecutivo", "")
+    ev["consecutivo"] = c1.text_input("Consecutivo (solo el número)", value=ev["consecutivo"],
+                                      key=k("consecutivo"), placeholder="Ej.: 045")
+    try:
+        fc = date.fromisoformat(ev.get("fecha_carta") or "")
+    except (ValueError, TypeError):
+        fc = date.today()
+    f2 = c2.date_input("Fecha de la comunicación", value=fc, format="DD/MM/YYYY",
+                       key=k("fecha_carta"))
+    ev["fecha_carta"] = (f2 or date.today()).isoformat()
+    c3.markdown("**Se imprimirá como**")
+    c3.code(f"OE-GC-{(ev['consecutivo'] or '').strip() or '___'}-{(f2 or date.today()).year}",
+            language=None)
 
     st.subheader("Asistentes y horario")
     c1, c2, c3, c4 = st.columns(4)
@@ -480,6 +526,15 @@ def pagina_resumen():
                                    for p in activas]), hide_index=True, width="stretch")
 
     st.subheader("Exportar cotización")
+    if not plantilla_disponible():
+        aviso("No se encontró «FO-GC-20_Plantilla_Kumara_FINAL.docx» junto a app.py. "
+              "Se usará un formato sencillo sin carta ni encabezado oficial.")
+    else:
+        if not (ev.get("consecutivo") or "").strip():
+            aviso("Falta el consecutivo de la comunicación: saldrá como «" + consecutivo_txt(ev) +
+                  "». Escríbelo en «1. Datos del evento».")
+        if not (ev.get("empresa") or "").strip():
+            aviso("Falta el nombre de la empresa: la carta saldrá sin destinatario.")
     c1, c2 = st.columns(2)
     try:
         c1.download_button("📄 Descargar Word (.docx)", data=generar_word(ev, cot),
@@ -491,7 +546,8 @@ def pagina_resumen():
                            width="stretch")
     except Exception as e:
         st.error("No se pudo generar el documento: " + str(e))
-    st.caption("El documento lista solo lo que se cotiza: cantidad mayor que cero y valor mayor que cero.")
+    st.caption("El documento sigue el formato FO-GC-20 (Comunicación externa) e inicia con la carta "
+               "de presentación. Lista solo lo que se cotiza: cantidad y valor mayores que cero.")
 
 
 # =============================================================================
@@ -763,9 +819,12 @@ def confirmar_nueva():
 
 
 with st.sidebar:
-    if os.path.exists(LOGO):
-        st.image(LOGO, width=150)
-    st.markdown("## 🧯 Kumara")
+    _b64 = logo_b64()
+    if _b64:
+        st.markdown(f'<div class="logo-card"><img src="data:image/png;base64,{_b64}" '
+                    f'alt="Kumara"></div>', unsafe_allow_html=True)
+    else:
+        st.markdown("## 🧯 Kumara")
     st.caption("Cotizador de eventos de emergencias")
     pagina = st.radio("Navegación", PAGINAS, label_visibility="collapsed")
     st.divider()
